@@ -1,0 +1,91 @@
+# =============================================================================
+# Stage 1: Global Pre-training Configuration
+# Pre-train on MODIS Aqua L3 global weekly data (4km resolution)
+# =============================================================================
+
+# --- Data ---
+data:
+  source: "modis_aqua_l3"
+  resolution: "4km"
+  temporal: "weekly"
+  # MODIS Aqua Rrs bands (nm) and SST
+  bands:
+    rrs: [412, 443, 488, 531, 547, 667]
+    sst: true
+  # Center wavelengths for sensor-agnostic embedding
+  wavelengths: [412.0, 443.0, 488.0, 531.0, 547.0, 667.0]
+  bandwidths: [15.0, 10.0, 10.0, 10.0, 10.0, 10.0]
+  # Patch extraction
+  patch_size: 64          # Spatial patch size (64x64 pixels)
+  stride: 32              # Overlap stride for patch extraction
+  # Preprocessing
+  log_transform_rrs: true # Apply log10 transform to Rrs
+  normalize_sst: true     # Normalize SST to [0, 1]
+  min_valid_ratio: 0.5    # Minimum ratio of valid (non-cloud) pixels per patch
+  # Data split
+  train_years: [2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+                2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020]
+  val_years: [2021]
+  test_years: [2022, 2023]
+
+# --- Model ---
+model:
+  name: "OceanMAE"
+  # Encoder
+  encoder:
+    embed_dim: 768
+    depth: 12
+    num_heads: 12
+    mlp_ratio: 4.0
+    drop_rate: 0.0
+    attn_drop_rate: 0.0
+  # Decoder (for reconstruction during pre-training)
+  decoder:
+    embed_dim: 512
+    depth: 8
+    num_heads: 16
+    mlp_ratio: 4.0
+  # Spectral embedding
+  spectral_embedding:
+    type: "sensor_agnostic"    # Encode wavelength + bandwidth
+    hidden_dim: 256
+    use_positional_encoding: true
+  # Spatial embedding
+  spatial_embedding:
+    patch_pixels: 8            # Each token covers 8x8 pixels
+    use_sinusoidal: true
+  # Masking
+  mask_ratio: 0.75             # Mask 75% of tokens
+
+# --- Training ---
+training:
+  epochs: 200
+  batch_size: 64
+  accumulation_steps: 4        # Effective batch size = 64 * 4 = 256
+  optimizer:
+    name: "adamw"
+    lr: 1.5e-4
+    weight_decay: 0.05
+    betas: [0.9, 0.95]
+  scheduler:
+    name: "cosine"
+    warmup_epochs: 20
+    min_lr: 1.0e-6
+  loss:
+    reconstruction: "mse"      # MSE for spectral reconstruction
+    weight_spectral: 1.0
+    weight_sst: 0.5
+  # Mixed precision
+  amp: true
+  # Distributed training
+  distributed: true
+  num_gpus: 4
+
+# --- Logging ---
+logging:
+  project: "OceanPFT-FM"
+  run_name: "pretrain_global_modis"
+  save_dir: "./checkpoints/pretrain"
+  save_every: 10               # Save checkpoint every N epochs
+  log_every: 100               # Log metrics every N steps
+  use_wandb: true

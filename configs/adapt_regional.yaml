@@ -1,0 +1,102 @@
+# =============================================================================
+# Stage 2: Regional Adaptation Configuration
+# Continual pre-training on Sentinel-3 OLCI & HY-1C for South China Sea
+# =============================================================================
+
+# --- Data ---
+data:
+  sources:
+    - name: "sentinel3_olci"
+      resolution: "300m"
+      # OLCI bands relevant for PFT retrieval
+      bands:
+        rrs: [400, 412.5, 442.5, 490, 510, 560, 620, 665, 673.75, 681.25, 708.75, 753.75, 778.75]
+        sst: true  # From SLSTR
+      wavelengths: [400.0, 412.5, 442.5, 490.0, 510.0, 560.0, 620.0, 665.0, 673.75, 681.25, 708.75, 753.75, 778.75]
+      bandwidths: [15.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 7.5, 7.5, 10.0, 7.5, 15.0]
+    - name: "hy1c_cocts"
+      resolution: "1100m"
+      bands:
+        rrs: [412, 443, 490, 520, 565, 670, 750, 865]
+        sst: true
+      wavelengths: [412.0, 443.0, 490.0, 520.0, 565.0, 670.0, 750.0, 865.0]
+      bandwidths: [20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 40.0]
+  # Region of interest: South China Sea & Pearl River Estuary
+  region:
+    name: "south_china_sea"
+    lon_range: [109.0, 118.0]
+    lat_range: [18.0, 24.0]
+    sub_regions:
+      pearl_river_estuary:
+        lon_range: [113.0, 114.5]
+        lat_range: [21.5, 22.8]
+  # Patch extraction
+  patch_size: 64
+  stride: 16              # Denser sampling for regional data
+  # Preprocessing
+  log_transform_rrs: true
+  normalize_sst: true
+  min_valid_ratio: 0.3    # Lower threshold for turbid/coastal areas
+
+# --- Model ---
+model:
+  name: "OceanMAE"
+  # Load pretrained encoder from Stage 1
+  pretrained_checkpoint: "./checkpoints/pretrain/best_model.pth"
+  freeze_encoder: false    # Allow full encoder update
+  # Same architecture as Stage 1 (sensor-agnostic handles new bands)
+  encoder:
+    embed_dim: 768
+    depth: 12
+    num_heads: 12
+    mlp_ratio: 4.0
+  decoder:
+    embed_dim: 512
+    depth: 8
+    num_heads: 16
+    mlp_ratio: 4.0
+  spectral_embedding:
+    type: "sensor_agnostic"
+    hidden_dim: 256
+  mask_ratio: 0.80         # Slightly higher mask ratio for adaptation
+
+# --- Training ---
+training:
+  epochs: 100
+  batch_size: 32
+  accumulation_steps: 8
+  optimizer:
+    name: "adamw"
+    lr: 5.0e-5             # Lower LR for continual pre-training
+    weight_decay: 0.05
+    betas: [0.9, 0.95]
+  scheduler:
+    name: "cosine"
+    warmup_epochs: 10
+    min_lr: 1.0e-7
+  loss:
+    reconstruction: "huber" # Huber loss for robustness to outliers in turbid water
+    weight_spectral: 1.0
+    weight_sst: 0.5
+    # Contrastive learning for cross-sensor alignment
+    contrastive:
+      enabled: true
+      temperature: 0.07
+      weight: 0.3
+    # Physics-informed constraint
+    physics_constraint:
+      enabled: true
+      type: "optical_closure"  # QAA-based optical closure
+      weight: 0.1
+  amp: true
+  distributed: true
+  num_gpus: 4
+
+# --- Logging ---
+logging:
+  project: "OceanPFT-FM"
+  run_name: "adapt_regional_scs"
+  save_dir: "./checkpoints/adaptation"
+  save_every: 5
+  log_every: 50
+  use_wandb: true

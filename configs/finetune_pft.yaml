@@ -1,0 +1,110 @@
+# =============================================================================
+# Stage 3: Downstream Fine-tuning Configuration
+# Supervised fine-tuning with in-situ PFT labels
+# =============================================================================
+
+# --- Data ---
+data:
+  source: "matchup"
+  # Matchup criteria
+  matchup:
+    time_window_hours: 3       # +/- 3 hours
+    spatial_window_pixels: 3   # 3x3 pixel window
+    min_valid_pixels: 5        # Minimum valid pixels in window
+    cv_threshold: 0.15         # Max coefficient of variation in window
+  # PFT target variables (concentrations in mg/m^3 or cells/L)
+  targets:
+    - name: "diatoms"
+      description: "Diatom concentration"
+    - name: "dinoflagellates"
+      description: "Dinoflagellate concentration"
+    - name: "cyanobacteria"
+      description: "Cyanobacteria concentration"
+    - name: "haptophytes"
+      description: "Haptophyte concentration"
+    - name: "green_algae"
+      description: "Green algae concentration"
+    - name: "prochlorococcus"
+      description: "Prochlorococcus concentration"
+    - name: "total_chl"
+      description: "Total Chlorophyll-a concentration"
+  # Log-transform targets
+  log_transform_targets: true
+  # Data split
+  split_method: "temporal"     # Split by time to avoid data leakage
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+
+# --- Model ---
+model:
+  name: "OceanPFT"
+  # Load adapted encoder from Stage 2
+  pretrained_checkpoint: "./checkpoints/adaptation/best_model.pth"
+  # Fine-tuning strategy
+  finetune_strategy: "lora"    # Options: "full", "linear_probe", "lora"
+  lora:
+    rank: 16
+    alpha: 32
+    dropout: 0.1
+    target_modules: ["qkv", "proj"]  # Apply LoRA to attention layers
+  # Encoder (frozen or partially frozen)
+  encoder:
+    embed_dim: 768
+    depth: 12
+    num_heads: 12
+  # PFT regression head
+  regression_head:
+    type: "mlp"
+    hidden_dims: [512, 256, 128]
+    dropout: 0.3
+    activation: "gelu"
+    num_outputs: 7             # Number of PFT classes + total Chl
+
+# --- Training ---
+training:
+  epochs: 100
+  batch_size: 32
+  optimizer:
+    name: "adamw"
+    lr: 1.0e-4                 # For LoRA parameters
+    encoder_lr: 1.0e-5         # Lower LR for encoder (if not frozen)
+    weight_decay: 0.01
+  scheduler:
+    name: "cosine_with_restarts"
+    warmup_epochs: 10
+    num_cycles: 3
+    min_lr: 1.0e-7
+  loss:
+    type: "multi_task"
+    per_target: "log_rmse"     # Log-transformed RMSE
+    uncertainty_weighting: true # Learn task weights automatically
+  # Early stopping
+  early_stopping:
+    patience: 20
+    metric: "val_mean_r2"
+    mode: "max"
+  amp: true
+
+# --- Evaluation ---
+evaluation:
+  metrics: ["r2", "rmse", "mape", "bias", "slope"]
+  # Compare with baselines
+  baselines:
+    - name: "band_ratio"
+      description: "Traditional empirical band ratio algorithms"
+    - name: "xgboost"
+      description: "XGBoost trained on same matchup data"
+    - name: "random_forest"
+      description: "Random Forest trained on same matchup data"
+    - name: "mlp_scratch"
+      description: "MLP trained from scratch (no pre-training)"
+
+# --- Logging ---
+logging:
+  project: "OceanPFT-FM"
+  run_name: "finetune_pft_lora"
+  save_dir: "./checkpoints/finetune"
+  save_every: 5
+  log_every: 10
+  use_wandb: true
